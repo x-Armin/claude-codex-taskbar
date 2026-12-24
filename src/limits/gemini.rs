@@ -62,10 +62,8 @@ fn bucket_used_pct(bucket: &Value) -> Option<f32> {
         frac * 100.0
     } else if let Some(rem) = bucket["remaining_percent"].as_f64() {
         100.0 - rem
-    } else if let Some(used) = bucket["used_percent"].as_f64() {
-        used
     } else {
-        return None;
+        bucket["used_percent"].as_f64()?
     };
     if !pct.is_finite() {
         return None;
