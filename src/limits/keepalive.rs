@@ -79,7 +79,7 @@ pub fn status_command(kind: Kind) -> Option<&'static [&'static str]> {
     match kind {
         Kind::Claude => Some(&["claude", "auth", "status"]),
         Kind::Codex => Some(&["codex", "login", "status"]),
-        Kind::Hardware => None,
+        Kind::Gemini | Kind::Hardware => None,
     }
 }
 
@@ -123,6 +123,7 @@ pub fn candidate_dirs(kind: Kind, env: impl Fn(&str) -> Option<OsString>) -> Vec
         Kind::Codex => {
             env("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Programs\OpenAI\Codex\bin"))
         }
+        Kind::Gemini => env("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin")),
         Kind::Hardware => None,
     };
     let npm = env("APPDATA").map(|d| PathBuf::from(d).join("npm"));
@@ -492,6 +493,23 @@ mod resolve_tests {
             candidate_dirs(Kind::Codex, e),
             [
                 p(r"C:\Users\u\AppData\Local\Programs\OpenAI\Codex\bin"),
+                p(r"C:\Users\u\AppData\Roaming\npm"),
+                p(r"C:\a"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gemini_known_dirs_come_before_path() {
+        let e = env(&[
+            ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+            ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+            ("PATH", r"C:\a"),
+        ]);
+        assert_eq!(
+            candidate_dirs(Kind::Gemini, e),
+            [
+                p(r"C:\Users\u\AppData\Local\agy\bin"),
                 p(r"C:\Users\u\AppData\Roaming\npm"),
                 p(r"C:\a"),
             ]

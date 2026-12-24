@@ -24,11 +24,13 @@ pub struct Control {
     interval_secs: AtomicU32,
     claude_on: AtomicBool,
     codex_on: AtomicBool,
+    gemini_on: AtomicBool,
     quit: AtomicBool,
     /// Bumped by `account_changed`, so that provider's thread drops a rate-limit wait that
     /// belonged to the previous login (#87).
     claude_login: AtomicU64,
     codex_login: AtomicU64,
+    gemini_login: AtomicU64,
     /// Bumped by every `wake`. Each provider thread remembers the last value it acted on,
     /// so one wake reaches every thread: a shared `bool` reset by the first thread to wake
     /// could be cleared before the other thread saw it (#89).
@@ -42,9 +44,11 @@ impl Control {
             interval_secs: AtomicU32::new(interval_secs),
             claude_on: AtomicBool::new(false),
             codex_on: AtomicBool::new(false),
+            gemini_on: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             claude_login: AtomicU64::new(0),
             codex_login: AtomicU64::new(0),
+            gemini_login: AtomicU64::new(0),
             wake_gen: Mutex::new(0),
             cv: Condvar::new(),
         })
@@ -54,6 +58,7 @@ impl Control {
         match kind {
             Kind::Claude => Some(&self.claude_on),
             Kind::Codex => Some(&self.codex_on),
+            Kind::Gemini => Some(&self.gemini_on),
             Kind::Hardware => None,
         }
     }
@@ -97,6 +102,7 @@ impl Control {
         match kind {
             Kind::Claude => Some(&self.claude_login),
             Kind::Codex => Some(&self.codex_login),
+            Kind::Gemini => Some(&self.gemini_login),
             Kind::Hardware => None,
         }
     }

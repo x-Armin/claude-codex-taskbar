@@ -10,6 +10,7 @@ use crate::ui::taskbar::Side;
 pub enum Toggle {
     Claude,
     Codex,
+    Gemini,
     Item(ItemId),
     Autostart,
     KeepAliveClaude,
@@ -34,6 +35,7 @@ pub fn apply_toggle(base: &Config, toggle: &Toggle, on: bool) -> Applied {
     match toggle {
         Toggle::Claude => cfg.claude_enabled = on,
         Toggle::Codex => cfg.codex_enabled = on,
+        Toggle::Gemini => cfg.gemini_enabled = on,
         Toggle::Item(id) => cfg.set_visible(id, on),
         Toggle::Autostart => autostart = Some(on),
         Toggle::ShowRemaining => cfg.show_remaining = on,
@@ -62,12 +64,19 @@ pub fn apply_numbers(base: &Config, hw_text: &str, limits_text: &str) -> Config 
 
 /// The config after the label fields were edited. With `claude_saved`, the Claude label
 /// belongs to the saved account and is written to the account index instead (#74).
-pub fn apply_labels(base: &Config, claude: &str, codex: &str, claude_saved: bool) -> Config {
+pub fn apply_labels(
+    base: &Config,
+    claude: &str,
+    codex: &str,
+    gemini: &str,
+    claude_saved: bool,
+) -> Config {
     let mut cfg = base.clone();
     if !claude_saved {
         cfg.claude_label = claude.to_string();
     }
     cfg.codex_label = codex.to_string();
+    cfg.gemini_label = gemini.to_string();
     cfg.clamped()
 }
 
@@ -230,16 +239,24 @@ mod tests {
     #[test]
     fn labels_go_to_the_config_unless_the_claude_account_is_saved() {
         let base = Config::default();
-        let cfg = apply_labels(&base, " Work ", "Business", false);
+        let cfg = apply_labels(&base, " Work ", "Business", " Gem ", false);
         assert_eq!(
-            (cfg.claude_label.as_str(), cfg.codex_label.as_str()),
-            ("Work", "Busin")
+            (
+                cfg.claude_label.as_str(),
+                cfg.codex_label.as_str(),
+                cfg.gemini_label.as_str()
+            ),
+            ("Work", "Busin", "Gem")
         );
         // A saved live account keeps its label in the account index, not in the config.
-        let cfg = apply_labels(&base, "W", "C", true);
+        let cfg = apply_labels(&base, "W", "C", "G", true);
         assert_eq!(
-            (cfg.claude_label.as_str(), cfg.codex_label.as_str()),
-            ("P", "C")
+            (
+                cfg.claude_label.as_str(),
+                cfg.codex_label.as_str(),
+                cfg.gemini_label.as_str()
+            ),
+            ("P", "C", "G")
         );
     }
 

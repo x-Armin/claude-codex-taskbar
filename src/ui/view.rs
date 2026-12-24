@@ -41,6 +41,13 @@ pub struct TaskbarHints {
     pub side: Side,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderStatuses<'a> {
+    pub claude: &'a ProviderStatus,
+    pub codex: &'a ProviderStatus,
+    pub gemini: &'a ProviderStatus,
+}
+
 impl ItemView {
     pub fn text(&self) -> String {
         value_text(
@@ -102,12 +109,11 @@ fn window_tick(
 }
 
 /// `claude_label` is the live Claude account's label (it depends on the saved accounts);
-/// the Codex label comes from `cfg`.
+/// the Codex and Gemini labels come from `cfg`.
 pub fn build_items(
     cfg: &Config,
     hw: &HwSnapshot,
-    claude: &ProviderStatus,
-    codex: &ProviderStatus,
+    statuses: ProviderStatuses<'_>,
     claude_label: &str,
     lang: Lang,
     now: i64,
@@ -169,18 +175,25 @@ pub fn build_items(
     }
     let providers = [
         (
-            claude,
+            statuses.claude,
             Kind::Claude,
             "Claude 5h",
             ItemId::ClaudeFive,
             ItemId::ClaudeWeek,
         ),
         (
-            codex,
+            statuses.codex,
             Kind::Codex,
             "Codex 5h",
             ItemId::CodexFive,
             ItemId::CodexWeek,
+        ),
+        (
+            statuses.gemini,
+            Kind::Gemini,
+            "Gemini 5h",
+            ItemId::GeminiFive,
+            ItemId::GeminiWeek,
         ),
     ];
     for (status, kind, five_label, five_id, week_id) in providers {
@@ -213,6 +226,7 @@ pub fn build_items(
     for (kind, label) in [
         (Kind::Claude, claude_label),
         (Kind::Codex, cfg.codex_label.as_str()),
+        (Kind::Gemini, cfg.gemini_label.as_str()),
     ] {
         if let Some(first) = items.iter_mut().find(|i| i.kind == kind)
             && !label.is_empty()
@@ -226,8 +240,10 @@ pub fn build_items(
 fn error_message(lang: Lang, kind: Kind, err: &FetchError) -> String {
     let key = match (kind, err) {
         (Kind::Claude, FetchError::Expired) => Key::ClaudeExpired,
+        (Kind::Gemini, FetchError::Expired) => Key::GeminiExpired,
         (_, FetchError::Expired) => Key::CodexExpired,
         (Kind::Claude, FetchError::NoLogin) => Key::ClaudeNoLogin,
+        (Kind::Gemini, FetchError::NoLogin) => Key::GeminiNoLogin,
         (_, FetchError::NoLogin) => Key::CodexNoLogin,
         (_, FetchError::NoSubscription) => Key::NoSubscription,
         (_, _) => match error_reason(lang, err) {
@@ -313,11 +329,13 @@ fn model_usage_lines(
     remaining: bool,
 ) {
     for (model, window) in &usage.weekly_by_model {
-        let key = match model {
-            ModelKind::Opus => Key::LabelOpusWeek,
-            ModelKind::Sonnet => Key::LabelSonnetWeek,
+        let (key, weekly) = match model {
+            ModelKind::Opus => (Key::LabelOpusWeek, true),
+            ModelKind::Sonnet => (Key::LabelSonnetWeek, true),
+            ModelKind::ThirdPartyFive => (Key::LabelThirdPartyFive, false),
+            ModelKind::ThirdPartyWeek => (Key::LabelThirdPartyWeek, true),
         };
-        window_line(out, lang, t(lang, key), Some(window), true, now, remaining);
+        window_line(out, lang, t(lang, key), Some(window), weekly, now, remaining);
     }
     if usage.extra_usage_enabled {
         let _ = write!(out, "\n  {}", t(lang, Key::ExtraUsageEnabled));
@@ -379,8 +397,7 @@ fn provider_block(
 /// Multi-line tooltip: per-provider details, items cut for space, and setup hints.
 pub fn tooltip_text(
     lang: Lang,
-    claude: &ProviderStatus,
-    codex: &ProviderStatus,
+    statuses: ProviderStatuses<'_>,
     hidden: &[ItemView],
     hints: TaskbarHints,
     now: i64,
@@ -388,8 +405,9 @@ pub fn tooltip_text(
 ) -> String {
     let mut out = String::new();
     for (name, kind, status) in [
-        ("Claude", Kind::Claude, claude),
-        ("Codex", Kind::Codex, codex),
+        ("Claude", Kind::Claude, statuses.claude),
+        ("Codex", Kind::Codex, statuses.codex),
+        ("Gemini", Kind::Gemini, statuses.gemini),
     ] {
         if *status != ProviderStatus::Disabled {
             provider_block(&mut out, lang, name, kind, status, now, remaining);
@@ -430,6 +448,17 @@ pub fn setup_hints(hints: TaskbarHints) -> Vec<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DISABLED: ProviderStatus = ProviderStatus::Disabled;
+
+    fn pair<'a>(claude: &'a ProviderStatus, codex: &'a ProviderStatus) -> ProviderStatuses<'a> {
+        ProviderStatuses {
+            claude,
+            codex,
+            gemini: &DISABLED,
+        }
+    }
+
     #[test]
     fn unavailable_limits_stay_missing_in_both_modes() {
         for remaining in [false, true] {
@@ -446,7 +475,7 @@ mod tests {
                     at: 0,
                 },
             ] {
-                let items = build_items(&cfg, &hw(), &status, &status, "", Lang::En, 0);
+                let items = build_items(&cfg, &hw(), pair(&status, &status), "", Lang::En, 0);
                 assert!(
                     items
                         .iter()
@@ -455,8 +484,7 @@ mod tests {
                 );
                 let tip = tooltip_text(
                     Lang::En,
-                    &status,
-                    &status,
+                    pair(&status, &status),
                     &items,
                     TaskbarHints::default(),
                     0,
@@ -536,14 +564,20 @@ mod tests {
                     show_remaining: remaining,
                     ..Config::default()
                 };
-                let items = build_items(&cfg, &hw(), &ok(62.0, 100.0), &ok(0.0, 62.0), "", lang, 0);
+                let items = build_items(
+                    &cfg,
+                    &hw(),
+                    pair(&ok(62.0, 100.0), &ok(0.0, 62.0)),
+                    "",
+                    lang,
+                    0,
+                );
                 assert_eq!(items[0].text(), "23%");
                 assert_eq!(items[4].value, Some(62.0));
                 assert_eq!(items[4].text(), if remaining { "38%" } else { "62%" });
                 let tip = tooltip_text(
                     lang,
-                    &ok(62.0, 100.0),
-                    &ok(0.0, 62.0),
+                    pair(&ok(62.0, 100.0), &ok(0.0, 62.0)),
                     &items,
                     TaskbarHints::default(),
                     0,
@@ -622,8 +656,7 @@ mod tests {
         let items = build_items(
             &cfg,
             &hw(),
-            &ok(1.0, 2.0),
-            &ok(3.0, 4.0),
+            pair(&ok(1.0, 2.0), &ok(3.0, 4.0)),
             "Pess",
             Lang::En,
             0,
@@ -652,8 +685,7 @@ mod tests {
         let items = build_items(
             &cfg,
             &hw(),
-            &ok(1.0, 2.0),
-            &ProviderStatus::Disabled,
+            pair(&ok(1.0, 2.0), &ProviderStatus::Disabled),
             "P",
             Lang::En,
             0,
@@ -667,7 +699,14 @@ mod tests {
             codex_label: String::new(),
             ..Config::default()
         };
-        let items = build_items(&cfg, &hw(), &ok(1.0, 2.0), &ok(3.0, 4.0), "", Lang::En, 0);
+        let items = build_items(
+            &cfg,
+            &hw(),
+            pair(&ok(1.0, 2.0), &ok(3.0, 4.0)),
+            "",
+            Lang::En,
+            0,
+        );
         assert!(items.iter().all(|i| i.badge.is_none()));
     }
 
@@ -680,8 +719,7 @@ mod tests {
         let items = build_items(
             &Config::default(),
             &hw(),
-            &claude,
-            &ProviderStatus::Disabled,
+            pair(&claude, &ProviderStatus::Disabled),
             "P",
             Lang::PtBr,
             0,
@@ -706,8 +744,7 @@ mod tests {
         let items = build_items(
             &cfg,
             &hw(),
-            &ProviderStatus::Disabled,
-            &codex,
+            pair(&ProviderStatus::Disabled, &codex),
             "P",
             Lang::En,
             0,
@@ -732,7 +769,14 @@ mod tests {
             at: 0,
             err: FetchError::Network("x".into()),
         };
-        let items = build_items(&Config::default(), &hw(), &claude, &codex, "P", Lang::En, 0);
+        let items = build_items(
+            &Config::default(),
+            &hw(),
+            pair(&claude, &codex),
+            "P",
+            Lang::En,
+            0,
+        );
         let claude5 = items.iter().find(|i| i.id == ItemId::ClaudeFive).unwrap();
         assert_eq!(claude5.value, None);
         assert!(!claude5.dim);
@@ -749,8 +793,7 @@ mod tests {
         };
         tooltip_text(
             lang,
-            &status,
-            &ProviderStatus::Disabled,
+            pair(&status, &ProviderStatus::Disabled),
             &[],
             TaskbarHints::default(),
             1060,
@@ -828,8 +871,11 @@ mod tests {
     fn tooltip_explains_auth_problems() {
         let tip = tooltip_text(
             Lang::En,
-            &ProviderStatus::Failed(FetchError::Expired),
-            &ProviderStatus::Failed(FetchError::NoLogin),
+            ProviderStatuses {
+                claude: &ProviderStatus::Failed(FetchError::Expired),
+                codex: &ProviderStatus::Failed(FetchError::NoLogin),
+                gemini: &ProviderStatus::Failed(FetchError::NoLogin),
+            },
             &[],
             TaskbarHints::default(),
             0,
@@ -837,6 +883,7 @@ mod tests {
         );
         assert!(tip.contains("Claude login expired — open Claude Code to renew"));
         assert!(tip.contains("Log in by running `codex login`"));
+        assert!(tip.contains("Install Antigravity CLI (`agy`) and run `agy login`"));
     }
 
     #[test]
@@ -857,8 +904,10 @@ mod tests {
         ] {
             let tip = tooltip_text(
                 lang,
-                &ProviderStatus::Failed(FetchError::NoLogin),
-                &ProviderStatus::Disabled,
+                pair(
+                    &ProviderStatus::Failed(FetchError::NoLogin),
+                    &ProviderStatus::Disabled,
+                ),
                 &[],
                 TaskbarHints::default(),
                 0,
@@ -882,8 +931,7 @@ mod tests {
         }];
         let tip = tooltip_text(
             Lang::En,
-            &ProviderStatus::Disabled,
-            &ProviderStatus::Disabled,
+            pair(&ProviderStatus::Disabled, &ProviderStatus::Disabled),
             &hidden,
             TaskbarHints {
                 widgets_button_on: true,
@@ -902,11 +950,13 @@ mod tests {
     fn tooltip_shows_percentages_for_ok() {
         let tip = tooltip_text(
             Lang::En,
-            &ProviderStatus::Ok {
-                usage: usage(62.0, 34.0),
-                at: 0,
-            },
-            &ProviderStatus::Disabled,
+            pair(
+                &ProviderStatus::Ok {
+                    usage: usage(62.0, 34.0),
+                    at: 0,
+                },
+                &ProviderStatus::Disabled,
+            ),
             &[],
             TaskbarHints::default(),
             0,
@@ -915,6 +965,60 @@ mod tests {
         assert!(tip.contains("Claude"));
         assert!(tip.contains("5h: 62%"));
         assert!(tip.contains("wk: 34%"));
+    }
+
+    #[test]
+    fn gemini_items_and_tooltip_show_windows_and_third_party_models() {
+        let gemini = ProviderStatus::Ok {
+            usage: ProviderUsage {
+                five_hour: Some(WindowUsage {
+                    used_pct: 28.0,
+                    resets_at: None,
+                }),
+                weekly: Some(WindowUsage {
+                    used_pct: 23.0,
+                    resets_at: None,
+                }),
+                weekly_by_model: vec![
+                    (
+                        ModelKind::ThirdPartyFive,
+                        WindowUsage {
+                            used_pct: 10.0,
+                            resets_at: None,
+                        },
+                    ),
+                    (
+                        ModelKind::ThirdPartyWeek,
+                        WindowUsage {
+                            used_pct: 5.0,
+                            resets_at: None,
+                        },
+                    ),
+                ],
+                extra_usage_enabled: false,
+            },
+            at: 0,
+        };
+        let cfg = Config {
+            gemini_label: "G".into(),
+            ..Config::default()
+        };
+        let statuses = ProviderStatuses {
+            claude: &ProviderStatus::Disabled,
+            codex: &ProviderStatus::Disabled,
+            gemini: &gemini,
+        };
+        let items = build_items(&cfg, &hw(), statuses, "", Lang::En, 0);
+        assert_eq!(
+            badges(&items),
+            [(ItemId::GeminiFive, Some("G")), (ItemId::GeminiWeek, None)]
+        );
+        let tip = tooltip_text(Lang::En, statuses, &[], TaskbarHints::default(), 0, false);
+        assert!(tip.contains("Gemini"), "{tip}");
+        assert!(tip.contains("5h: 28%"), "{tip}");
+        assert!(tip.contains("wk: 23%"), "{tip}");
+        assert!(tip.contains("Claude/GPT 5h: 10%"), "{tip}");
+        assert!(tip.contains("Claude/GPT wk: 5%"), "{tip}");
     }
 
     #[test]
@@ -938,8 +1042,7 @@ mod tests {
         let items = build_items(
             &Config::default(),
             &hw(),
-            &ok_status,
-            &ProviderStatus::Disabled,
+            pair(&ok_status, &ProviderStatus::Disabled),
             "P",
             Lang::En,
             now,
@@ -987,8 +1090,7 @@ mod tests {
             let items = build_items(
                 &Config::default(),
                 &hw(),
-                &non_tick_status,
-                &ProviderStatus::Disabled,
+                pair(&non_tick_status, &ProviderStatus::Disabled),
                 "P",
                 Lang::En,
                 now,
@@ -1010,8 +1112,11 @@ mod aging_view_tests {
     fn outdated_data_message_has_no_empty_parens() {
         let tip = tooltip_text(
             Lang::En,
-            &ProviderStatus::Failed(FetchError::Network(String::new())),
-            &ProviderStatus::Disabled,
+            ProviderStatuses {
+                claude: &ProviderStatus::Failed(FetchError::Network(String::new())),
+                codex: &ProviderStatus::Disabled,
+                gemini: &ProviderStatus::Disabled,
+            },
             &[],
             TaskbarHints::default(),
             0,

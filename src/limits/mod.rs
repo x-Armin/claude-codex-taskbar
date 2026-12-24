@@ -3,6 +3,7 @@
 pub mod backoff;
 pub mod claude;
 pub mod codex;
+pub mod gemini;
 pub mod http;
 pub mod keepalive;
 pub mod notify;
@@ -22,11 +23,13 @@ pub struct WindowUsage {
     pub resets_at: Option<i64>,
 }
 
-/// Claude models with independently reported weekly limits.
+/// Model-group limits shown alongside the main windows in the tooltip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     Opus,
     Sonnet,
+    ThirdPartyFive,
+    ThirdPartyWeek,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

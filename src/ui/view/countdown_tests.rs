@@ -38,8 +38,11 @@ fn timed_usage() -> ProviderUsage {
 fn countdown_tip(lang: Lang, status: &ProviderStatus, now: i64) -> String {
     tooltip_text(
         lang,
-        status,
-        status,
+        ProviderStatuses {
+            claude: status,
+            codex: status,
+            gemini: &ProviderStatus::Disabled,
+        },
         &[],
         TaskbarHints::default(),
         now,

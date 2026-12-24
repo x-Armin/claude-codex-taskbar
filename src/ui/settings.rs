@@ -10,7 +10,7 @@ mod model;
 mod paint;
 mod palette;
 
-use super::app::{claude_provider, codex_provider};
+use super::app::{claude_provider, codex_provider, gemini_provider};
 use super::strip::{config_applied, with_app};
 use super::taskbar::Side;
 use super::view::setup_hints;
@@ -79,6 +79,7 @@ const ID_UPDATE: usize = 14;
 /// The strip position radio buttons (#10).
 const ID_PLACE_LEFT: usize = 15;
 const ID_PLACE_RIGHT: usize = 16;
+const ID_GEMINI_LABEL: usize = 17;
 /// Sent to the settings window when *Check for updates* has an answer; carries no data, the
 /// answer waits in `State::update_rx` (#117).
 pub const WM_APP_UPDATE_CHECKED: u32 = WM_APP + 6;
@@ -117,6 +118,7 @@ struct Facts {
     hints: Vec<Key>,
     claude_login: bool,
     codex_login: bool,
+    gemini_login: bool,
     /// Under the notification switch: the configured thresholds.
     notify_sub: String,
     /// The saved account holding the live Claude login; its label lives in the account
@@ -143,8 +145,8 @@ struct State {
     facts: Facts,
     checks: Vec<Check>,
     radios: Vec<Radio>,
-    /// Text fields as (id, control): the two intervals, then the two labels.
-    edits: [(usize, HWND); 4],
+    /// Text fields as (id, control): the two intervals, then the provider labels.
+    edits: [(usize, HWND); 5],
     update_button: HWND,
     update_rx: Option<Receiver<Outcome>>,
     dpi: u32,
@@ -232,6 +234,12 @@ fn check_specs(
             Look::Switch,
             cfg.keep_codex_login,
         ),
+        (
+            Toggle::Gemini,
+            "Gemini".to_string(),
+            Look::Switch,
+            cfg.gemini_enabled,
+        ),
     ];
     let mut items: Vec<(ItemId, String)> = vec![
         (ItemId::Cpu, "CPU".into()),
@@ -248,6 +256,8 @@ fn check_specs(
         (ItemId::ClaudeWeek, format!("Claude {weekly}")),
         (ItemId::CodexFive, "Codex 5h".into()),
         (ItemId::CodexWeek, format!("Codex {weekly}")),
+        (ItemId::GeminiFive, "Gemini 5h".into()),
+        (ItemId::GeminiWeek, format!("Gemini {weekly}")),
     ]);
     for (id, label) in items {
         let on = cfg.is_visible(&id);
@@ -278,20 +288,25 @@ fn is_limit_item(toggle: &Toggle) -> bool {
     matches!(
         toggle,
         Toggle::Item(
-            ItemId::ClaudeFive | ItemId::ClaudeWeek | ItemId::CodexFive | ItemId::CodexWeek
+            ItemId::ClaudeFive
+                | ItemId::ClaudeWeek
+                | ItemId::CodexFive
+                | ItemId::CodexWeek
+                | ItemId::GeminiFive
+                | ItemId::GeminiWeek
         )
     )
 }
 
-/// One provider card: the provider switch with its login line, then its keep-alive switch.
+/// One provider card: the provider switch with its login line, optional keep-alive switch,
+/// and its account label.
 struct ProviderCard {
     toggle: Toggle,
-    keep: Toggle,
+    keep: Option<(Toggle, Key)>,
     name: &'static str,
     tile: (char, u32),
     login: bool,
     missing: Key,
-    keep_sub: Key,
     label_id: usize,
     label_sub: Key,
 }
@@ -316,29 +331,30 @@ fn blocks(facts: &Facts, checks: &[(Toggle, String, bool)]) -> Vec<Block> {
             Tone::Success => (format!("✓ {}", t(lang, key)), Ink::Success),
             Tone::Warning => (format!("⚠ {}", t(lang, key)), Ink::Warning),
         };
-        Block::Card(vec![
-            Row::Switch {
-                id: id_of(&p.toggle),
-                title: p.name.to_string(),
-                sub: Some(status),
-                tile: Some(p.tile),
-                indent: false,
-                state_text: state(&p.toggle),
-            },
-            Row::Switch {
-                id: id_of(&p.keep),
+        let mut rows = vec![Row::Switch {
+            id: id_of(&p.toggle),
+            title: p.name.to_string(),
+            sub: Some(status),
+            tile: Some(p.tile),
+            indent: false,
+            state_text: state(&p.toggle),
+        }];
+        if let Some((keep, keep_sub)) = p.keep {
+            rows.push(Row::Switch {
+                id: id_of(&keep),
                 title: t(lang, Key::KeepAliveRow).to_string(),
-                sub: Some((t(lang, p.keep_sub).to_string(), Ink::Sub)),
+                sub: Some((t(lang, keep_sub).to_string(), Ink::Sub)),
                 tile: None,
                 indent: true,
-                state_text: state(&p.keep),
-            },
-            Row::Number {
-                id: p.label_id,
-                title: t(lang, Key::SettingsLabel).to_string(),
-                sub: t(lang, p.label_sub).to_string(),
-            },
-        ])
+                state_text: state(&keep),
+            });
+        }
+        rows.push(Row::Number {
+            id: p.label_id,
+            title: t(lang, Key::SettingsLabel).to_string(),
+            sub: t(lang, p.label_sub).to_string(),
+        });
+        Block::Card(rows)
     };
     let chips = |limits: bool| {
         checks
@@ -356,12 +372,11 @@ fn blocks(facts: &Facts, checks: &[(Toggle, String, bool)]) -> Vec<Block> {
     out.push(Block::Caption(t(lang, Key::SettingsProviders).to_string()));
     out.push(provider(ProviderCard {
         toggle: Toggle::Claude,
-        keep: Toggle::KeepAliveClaude,
+        keep: Some((Toggle::KeepAliveClaude, Key::KeepAliveSubClaude)),
         name: "Claude Code",
         tile: ('C', crate::model::COLOR_CLAUDE),
         login: facts.claude_login,
         missing: Key::ClaudeNoLogin,
-        keep_sub: Key::KeepAliveSubClaude,
         label_id: ID_CLAUDE_LABEL,
         label_sub: if facts.claude_slot.is_some() {
             Key::SettingsLabelSubAccount
@@ -371,13 +386,22 @@ fn blocks(facts: &Facts, checks: &[(Toggle, String, bool)]) -> Vec<Block> {
     }));
     out.push(provider(ProviderCard {
         toggle: Toggle::Codex,
-        keep: Toggle::KeepAliveCodex,
+        keep: Some((Toggle::KeepAliveCodex, Key::KeepAliveSubCodex)),
         name: "Codex",
         tile: ('X', crate::model::COLOR_CODEX),
         login: facts.codex_login,
         missing: Key::CodexNoLogin,
-        keep_sub: Key::KeepAliveSubCodex,
         label_id: ID_CODEX_LABEL,
+        label_sub: Key::SettingsLabelSub,
+    }));
+    out.push(provider(ProviderCard {
+        toggle: Toggle::Gemini,
+        keep: None,
+        name: "Gemini",
+        tile: ('G', crate::model::COLOR_GEMINI),
+        login: facts.gemini_login,
+        missing: Key::GeminiNoLogin,
+        label_id: ID_GEMINI_LABEL,
         label_sub: Key::SettingsLabelSub,
     }));
     out.push(Block::Caption(t(lang, Key::SettingsItems).to_string()));
@@ -944,7 +968,7 @@ fn apply_fields() {
         return;
     };
     let numbers = apply_numbers(&base, &texts[0], &texts[1]);
-    let cfg = apply_labels(&numbers, &texts[2], &texts[3], slot.is_some());
+    let cfg = apply_labels(&numbers, &texts[2], &texts[3], &texts[4], slot.is_some());
     let claude = normalize_label(&texts[2]);
     // The live saved account keeps its own label in the account index (#74).
     let slot_changed = match slot {
@@ -966,6 +990,7 @@ fn apply_fields() {
             cfg.claude_label.clone()
         },
         cfg.codex_label.clone(),
+        cfg.gemini_label.clone(),
     ];
     for (((_, edit), text), want) in edits.iter().zip(&texts).zip(&shown) {
         if text != want {
@@ -1014,6 +1039,7 @@ pub fn open(parent: HWND) {
         hints: setup_hints(taskbar),
         claude_login: claude_provider().has_login(),
         codex_login: codex_provider().has_login(),
+        gemini_login: gemini_provider().has_login(),
         notify_sub: fmt(
             t(lang, Key::NotifyNearLimitSub),
             &cfg.notify_thresholds
@@ -1225,6 +1251,10 @@ fn create(parent: HWND, cfg: &Config, disks: &[DiskReading], facts: Facts, monit
                 ID_CODEX_LABEL,
                 edit(ID_CODEX_LABEL, &cfg.codex_label, false),
             ),
+            (
+                ID_GEMINI_LABEL,
+                edit(ID_GEMINI_LABEL, &cfg.gemini_label, false),
+            ),
         ];
 
         let label = wide_z(t(facts.lang, Key::UpdateCheck));
@@ -1414,11 +1444,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match (id, code) {
                 (ID_ESC, _) => close(hwnd),
                 (ID_ENTER, _) => apply_fields(),
-                (ID_HW | ID_LIMITS | ID_CLAUDE_LABEL | ID_CODEX_LABEL, EN_KILLFOCUS) => {
+                (
+                    ID_HW | ID_LIMITS | ID_CLAUDE_LABEL | ID_CODEX_LABEL | ID_GEMINI_LABEL,
+                    EN_KILLFOCUS,
+                ) => {
                     apply_fields();
                     invalidate(hwnd);
                 }
-                (ID_HW | ID_LIMITS | ID_CLAUDE_LABEL | ID_CODEX_LABEL, EN_SETFOCUS) => {
+                (
+                    ID_HW | ID_LIMITS | ID_CLAUDE_LABEL | ID_CODEX_LABEL | ID_GEMINI_LABEL,
+                    EN_SETFOCUS,
+                ) => {
                     reveal_control(id);
                     invalidate(hwnd);
                 }
@@ -1676,6 +1712,7 @@ mod tests {
             hints: Vec::new(),
             claude_login: true,
             codex_login: true,
+            gemini_login: true,
             notify_sub: String::new(),
             claude_slot: None,
             claude_label: "P".into(),

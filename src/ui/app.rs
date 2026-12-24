@@ -11,13 +11,14 @@ use super::taskbar::{
     hides_for_fullscreen, is_explicit, is_fullscreen, is_horizontal, place, right_gap_width,
     right_strip_left, side_order,
 };
-use super::view::{ItemView, TaskbarHints, build_items, tooltip_text};
+use super::view::{ItemView, ProviderStatuses, TaskbarHints, build_items, tooltip_text};
 use crate::config::{self, Config};
 use crate::hw::{HwSnapshot, Sampler};
 use crate::i18n::{Key, fmt, t};
 use crate::i18n::{Lang, detect_lang};
 use crate::limits::claude::ClaudeProvider;
 use crate::limits::codex::CodexProvider;
+use crate::limits::gemini::GeminiProvider;
 use crate::limits::keepalive::{KeepAlive, Outcome, invitation_kinds, run_login_status};
 use crate::limits::reset::{reset_refresh_delay, status_resets};
 use crate::limits::state::{STALE_SECS, age_status};
@@ -57,6 +58,7 @@ pub struct App {
     pub hw: HwSnapshot,
     pub claude: ProviderStatus,
     pub codex: ProviderStatus,
+    pub gemini: ProviderStatus,
     pub control: Arc<Control>,
     renderer: Renderer,
     pub(super) taskbar: Option<TaskbarInfo>,
@@ -143,6 +145,7 @@ impl App {
         if !cfg.first_run_done {
             cfg.claude_enabled = claude_provider().has_login();
             cfg.codex_enabled = codex_provider().has_login();
+            cfg.gemini_enabled = gemini_provider().has_login();
             cfg.first_run_done = true;
             let _ = cfg.save_to(&cfg_path);
         }
@@ -153,6 +156,7 @@ impl App {
             hw: HwSnapshot::default(),
             claude: ProviderStatus::Disabled,
             codex: ProviderStatus::Disabled,
+            gemini: ProviderStatus::Disabled,
             control,
             renderer: Renderer::new()?,
             taskbar: None,
@@ -184,6 +188,7 @@ impl App {
         for (kind, on, status) in [
             (Kind::Claude, self.cfg.claude_enabled, &mut self.claude),
             (Kind::Codex, self.cfg.codex_enabled, &mut self.codex),
+            (Kind::Gemini, self.cfg.gemini_enabled, &mut self.gemini),
         ] {
             self.control.set_enabled(kind, on);
             if !on {
@@ -241,7 +246,7 @@ impl App {
                 &self.codex,
                 &mut self.keepalive_codex,
             )),
-            Kind::Hardware => None,
+            Kind::Gemini | Kind::Hardware => None,
         }
     }
 
@@ -292,7 +297,7 @@ impl App {
                     cfg.codex_keepalive_asked = true;
                     cfg.keep_codex_login = enable;
                 }
-                Kind::Hardware => {}
+                Kind::Gemini | Kind::Hardware => {}
             }
         }
         self.apply_config(cfg);
@@ -325,19 +330,20 @@ impl App {
     }
 
     /// Statuses as of now: data older than the refresh cadence allows is not shown as current.
-    fn displayed_statuses(&self) -> (ProviderStatus, ProviderStatus) {
+    fn displayed_statuses(&self) -> (ProviderStatus, ProviderStatus, ProviderStatus) {
         let now = now_unix();
         let max_age = STALE_SECS.max(2 * i64::from(self.cfg.limits_interval_secs));
         (
             age_status(&self.claude, now, max_age),
             age_status(&self.codex, now, max_age),
+            age_status(&self.gemini, now, max_age),
         )
     }
 
     /// Seconds until a one-off refresh just after the next known limit reset, if it comes
     /// before the regular refresh.
     pub fn reset_refresh_delay(&self) -> Option<u32> {
-        let resets: Vec<i64> = [&self.claude, &self.codex]
+        let resets: Vec<i64> = [&self.claude, &self.codex, &self.gemini]
             .into_iter()
             .flat_map(status_resets)
             .collect();
@@ -425,12 +431,15 @@ impl App {
         }
         let dpi = info.dpi;
         let now = now_unix();
-        let (claude, codex) = self.displayed_statuses();
+        let (claude, codex, gemini) = self.displayed_statuses();
         self.items = build_items(
             &self.cfg,
             &self.hw,
-            &claude,
-            &codex,
+            ProviderStatuses {
+                claude: &claude,
+                codex: &codex,
+                gemini: &gemini,
+            },
             &self.claude_label,
             self.lang,
             now,
@@ -594,11 +603,14 @@ impl App {
             _ => Vec::new(),
         };
         let hints = self.taskbar_hints();
-        let (claude, codex) = self.displayed_statuses();
+        let (claude, codex, gemini) = self.displayed_statuses();
         let text = tooltip_text(
             self.lang,
-            &claude,
-            &codex,
+            ProviderStatuses {
+                claude: &claude,
+                codex: &codex,
+                gemini: &gemini,
+            },
             &hidden,
             hints,
             now_unix(),
@@ -644,11 +656,16 @@ pub(crate) fn codex_provider() -> CodexProvider {
     CodexProvider::new(CodexProvider::default_home())
 }
 
+pub(crate) fn gemini_provider() -> GeminiProvider {
+    GeminiProvider::default()
+}
+
 /// Starts the limits threads (one per provider); results queue in the returned inbox and
 /// `WM_APP_LIMITS` (carrying no data) tells the window to drain it.
 pub fn spawn_worker(hwnd: HWND, control: Arc<Control>) -> Receiver<LimitResult> {
     let claude = claude_provider();
     let codex = codex_provider();
+    let gemini = gemini_provider();
     let fetchers: Vec<(Kind, Fetcher)> = vec![
         (
             Kind::Claude,
@@ -657,6 +674,10 @@ pub fn spawn_worker(hwnd: HWND, control: Arc<Control>) -> Receiver<LimitResult> 
         (
             Kind::Codex,
             Box::new(move |now| codex.fetch_with_fallback(now)),
+        ),
+        (
+            Kind::Gemini,
+            Box::new(move |now| gemini.fetch().map(|u| (u, false, now))),
         ),
     ];
     let target = hwnd.0 as isize;

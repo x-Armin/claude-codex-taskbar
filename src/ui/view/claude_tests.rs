@@ -33,8 +33,11 @@ fn model_usage() -> ProviderUsage {
 fn claude_tip(lang: Lang, status: &ProviderStatus) -> String {
     tooltip_text(
         lang,
-        status,
-        &ProviderStatus::Disabled,
+        ProviderStatuses {
+            claude: status,
+            codex: &ProviderStatus::Disabled,
+            gemini: &ProviderStatus::Disabled,
+        },
         &[],
         TaskbarHints::default(),
         1793948399 - 4320,
@@ -134,8 +137,11 @@ fn model_data_does_not_change_strip_items() {
     let items = build_items(
         &Config::default(),
         &HwSnapshot::default(),
-        &status,
-        &ProviderStatus::Disabled,
+        ProviderStatuses {
+            claude: &status,
+            codex: &ProviderStatus::Disabled,
+            gemini: &ProviderStatus::Disabled,
+        },
         "P",
         Lang::En,
         1000,
@@ -171,8 +177,11 @@ fn remaining_model_and_cached_values_keep_their_meaning() {
         };
         let tip = tooltip_text(
             lang,
-            &status,
-            &ProviderStatus::Disabled,
+            ProviderStatuses {
+                claude: &status,
+                codex: &ProviderStatus::Disabled,
+                gemini: &ProviderStatus::Disabled,
+            },
             &[],
             TaskbarHints::default(),
             1000,
@@ -188,8 +197,11 @@ fn remaining_model_and_cached_values_keep_their_meaning() {
         let items = build_items(
             &cfg,
             &HwSnapshot::default(),
-            &status,
-            &ProviderStatus::Disabled,
+            ProviderStatuses {
+                claude: &status,
+                codex: &ProviderStatus::Disabled,
+                gemini: &ProviderStatus::Disabled,
+            },
             "",
             lang,
             1000,

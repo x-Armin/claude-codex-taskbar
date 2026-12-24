@@ -17,6 +17,7 @@ impl App {
         let status = match r.kind {
             Kind::Claude => &mut self.claude,
             Kind::Codex => &mut self.codex,
+            Kind::Gemini => &mut self.gemini,
             Kind::Hardware => return Vec::new(),
         };
         if *status == ProviderStatus::Disabled {

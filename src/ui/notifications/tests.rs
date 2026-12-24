@@ -8,6 +8,7 @@ pub(super) fn enabled() -> Config {
         notify_near_limit: true,
         claude_enabled: true,
         codex_enabled: true,
+        gemini_enabled: true,
         ..Default::default()
     }
 }
@@ -127,6 +128,7 @@ fn disabling_alerts_after_seeding_still_consumes_each_crossing() {
                 match kind {
                     Kind::Claude => cfg.claude_enabled = false,
                     Kind::Codex => cfg.codex_enabled = false,
+                    Kind::Gemini => cfg.gemini_enabled = false,
                     Kind::Hardware => unreachable!(),
                 }
             }

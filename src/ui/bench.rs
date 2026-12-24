@@ -4,7 +4,7 @@
 use super::layout::layout;
 use super::render::{GAP, Renderer, SEP_W, to_px};
 use super::taskbar;
-use super::view::build_items;
+use super::view::{ProviderStatuses, build_items};
 use crate::config::Config;
 use crate::hw::Sampler;
 use crate::i18n::Lang;
@@ -43,7 +43,18 @@ fn idle_cost() {
     let mut renderer = Renderer::new().expect("renderer");
     let loading = ProviderStatus::Loading;
     let cfg = Config::default();
-    let items = build_items(&cfg, &hw, &loading, &loading, "P", Lang::En, 0);
+    let items = build_items(
+        &cfg,
+        &hw,
+        ProviderStatuses {
+            claude: &loading,
+            codex: &loading,
+            gemini: &loading,
+        },
+        "P",
+        Lang::En,
+        0,
+    );
     let metrics = renderer.measure(&items, dpi);
     let kinds: Vec<_> = items.iter().map(|i| i.kind).zip(metrics.clone()).collect();
     let l = layout(

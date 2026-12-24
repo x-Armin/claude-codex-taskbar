@@ -35,6 +35,7 @@ pub struct Config {
     pub limits_interval_secs: u32,
     pub claude_enabled: bool,
     pub codex_enabled: bool,
+    pub gemini_enabled: bool,
     /// Keys from [`item_key`] of items the user turned off; normalized by [`Self::clamped`].
     pub hidden_items: Vec<String>,
     pub first_run_done: bool,
@@ -56,6 +57,8 @@ pub struct Config {
     pub claude_label: String,
     /// Shown before the Codex gauges (#74).
     pub codex_label: String,
+    /// Shown before the Gemini gauges (#74).
+    pub gemini_label: String,
     /// Preferred side of the taskbar (#10).
     pub placement: Placement,
 }
@@ -67,6 +70,7 @@ impl Default for Config {
             limits_interval_secs: 120,
             claude_enabled: false,
             codex_enabled: false,
+            gemini_enabled: false,
             hidden_items: Vec::new(),
             first_run_done: false,
             keep_claude_login: false,
@@ -78,6 +82,7 @@ impl Default for Config {
             notify_thresholds: DEFAULT_NOTIFY_THRESHOLDS.to_vec(),
             claude_label: DEFAULT_LABEL.into(),
             codex_label: DEFAULT_LABEL.into(),
+            gemini_label: DEFAULT_LABEL.into(),
             placement: Placement::Auto,
         }
     }
@@ -123,6 +128,7 @@ impl Config {
         clamp_notify_thresholds(&mut self.notify_thresholds);
         self.claude_label = normalize_label(&self.claude_label);
         self.codex_label = normalize_label(&self.codex_label);
+        self.gemini_label = normalize_label(&self.gemini_label);
         // Normalize v0.1/v0.2 disk keys once, including disks not currently connected.
         for key in &mut self.hidden_items {
             if let Some(instance) = key.strip_prefix("disk:")
@@ -145,6 +151,7 @@ impl Config {
     pub fn needs_limits_wake(&self, new: &Config) -> bool {
         self.claude_enabled != new.claude_enabled
             || self.codex_enabled != new.codex_enabled
+            || self.gemini_enabled != new.gemini_enabled
             || self.limits_interval_secs != new.limits_interval_secs
             || self.keep_claude_login != new.keep_claude_login
             || self.keep_codex_login != new.keep_codex_login
@@ -201,6 +208,8 @@ pub fn item_key(id: &ItemId) -> String {
         ItemId::ClaudeWeek => "claudeweek".into(),
         ItemId::CodexFive => "codex5h".into(),
         ItemId::CodexWeek => "codexweek".into(),
+        ItemId::GeminiFive => "gemini5h".into(),
+        ItemId::GeminiWeek => "geminiweek".into(),
     }
 }
 
@@ -298,9 +307,10 @@ mod tests {
         let mut hw = old.clone();
         hw.hw_interval_secs = 4;
         assert!(!old.needs_limits_wake(&hw));
-        let changes: [fn(&mut Config); 5] = [
+        let changes: [fn(&mut Config); 6] = [
             |c| c.claude_enabled = !c.claude_enabled,
             |c| c.codex_enabled = !c.codex_enabled,
+            |c| c.gemini_enabled = !c.gemini_enabled,
             |c| c.limits_interval_secs = 600,
             |c| c.keep_claude_login = !c.keep_claude_login,
             |c| c.keep_codex_login = !c.keep_codex_login,
@@ -327,6 +337,7 @@ mod tests {
             limits_interval_secs: 300,
             claude_enabled: true,
             codex_enabled: false,
+            gemini_enabled: true,
             hidden_items: vec!["gpu".into()],
             first_run_done: true,
             keep_claude_login: true,
@@ -338,6 +349,7 @@ mod tests {
             notify_thresholds: vec![75, 90],
             claude_label: "W".into(),
             codex_label: "Pess".into(),
+            gemini_label: "G".into(),
             placement: Placement::Right,
         };
         cfg.save_to(&path).unwrap();
@@ -570,5 +582,7 @@ mod tests {
         assert_eq!(item_key(&ItemId::ClaudeWeek), "claudeweek");
         assert_eq!(item_key(&ItemId::CodexFive), "codex5h");
         assert_eq!(item_key(&ItemId::CodexWeek), "codexweek");
+        assert_eq!(item_key(&ItemId::GeminiFive), "gemini5h");
+        assert_eq!(item_key(&ItemId::GeminiWeek), "geminiweek");
     }
 }

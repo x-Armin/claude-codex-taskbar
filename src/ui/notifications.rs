@@ -33,6 +33,7 @@ pub fn classify_limit_result(
 pub struct Notifications {
     claude: CrossingState,
     codex: CrossingState,
+    gemini: CrossingState,
 }
 
 impl Notifications {
@@ -48,6 +49,7 @@ impl Notifications {
         let history = match kind {
             Kind::Claude => &mut self.claude,
             Kind::Codex => &mut self.codex,
+            Kind::Gemini => &mut self.gemini,
             Kind::Hardware => return Vec::new(),
         };
         let max_age = STALE_SECS.max(2 * i64::from(cfg.limits_interval_secs));
@@ -68,6 +70,7 @@ fn provider_enabled(cfg: &Config, kind: Kind) -> bool {
     match kind {
         Kind::Claude => cfg.claude_enabled,
         Kind::Codex => cfg.codex_enabled,
+        Kind::Gemini => cfg.gemini_enabled,
         Kind::Hardware => false,
     }
 }
@@ -78,7 +81,7 @@ pub fn balloon_text(lang: Lang, cfg: &Config, notices: &[Notice]) -> Option<Stri
         return None;
     }
     let mut lines = Vec::new();
-    for kind in [Kind::Claude, Kind::Codex]
+    for kind in [Kind::Claude, Kind::Codex, Kind::Gemini]
         .into_iter()
         .filter(|k| provider_enabled(cfg, *k))
     {
