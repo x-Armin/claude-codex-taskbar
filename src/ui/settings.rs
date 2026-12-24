@@ -55,16 +55,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTORADIOBUTTON, BS_NOTIFY, CreateWindowExW, DefWindowProcW, DestroyWindow, EN_KILLFOCUS,
     EN_SETFOCUS, ES_NUMBER, GWL_STYLE, GetClientRect, GetScrollInfo, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IsDialogMessageW, LoadCursorW, MSG,
-    MoveWindow, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
-    SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
-    SIF_RANGE, SIF_TRACKPOS, SM_CXSCREEN, SM_CXVSCROLL, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UISF_HIDEFOCUS, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE, WM_SETFONT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_UPDATEUISTATE, WM_VSCROLL, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    PostMessageW, RegisterClassExW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
+    SIF_TRACKPOS, SM_CXSCREEN, SM_CXVSCROLL, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    UISF_HIDEFOCUS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_QUERYUISTATE,
+    WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_UPDATEUISTATE, WM_VSCROLL,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -691,10 +691,21 @@ fn place_children() {
     };
     // SAFETY: moving our own child controls; no state borrow is held here.
     unsafe {
-        for (child, r) in moves {
-            let _ = MoveWindow(child, r.x, r.y, r.w, r.h, true);
+        for &(child, r) in &moves {
+            let _ = SetWindowPos(
+                child,
+                None,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+            );
         }
         let _ = InvalidateRect(Some(hwnd), None, false);
+        for &(child, _) in &moves {
+            let _ = InvalidateRect(Some(child), None, true);
+        }
     }
 }
 
