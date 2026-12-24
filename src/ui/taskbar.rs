@@ -465,11 +465,12 @@ pub fn query(with_icons: bool, with_apps: bool, with_edges: bool) -> Option<Task
     let windows_10 = is_windows_10(build);
     let left_aligned = icons_left_aligned(build, reg_dword(ADVANCED_KEY, "TaskbarAl"));
     let (apps_right, tray_left) = if reads_edges(with_edges, rect) {
+        let tray = edges::tray_left(hwnd, rect, windows_10);
         (
             with_apps
-                .then(|| edges::apps_right(hwnd, rect, windows_10))
+                .then(|| edges::apps_right(hwnd, rect, windows_10, tray))
                 .flatten(),
-            edges::tray_left(hwnd, rect, windows_10),
+            tray,
         )
     } else {
         (None, None)

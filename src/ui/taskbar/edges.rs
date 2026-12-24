@@ -43,12 +43,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BSTR, PCWSTR, w};
 
-/// Right edge of the app buttons: the largest `right` among non-empty `rects`, or
-/// `left_group_right` when there are none. `None` when both are missing.
-pub(super) fn apps_right_of(rects: &[Rect], left_group_right: Option<i32>) -> Option<i32> {
+/// Right edge of the app buttons: the largest `right` among non-empty `rects` that sit left
+/// of `tray_left` (some Windows 11 builds place system-tray buttons as direct children of
+/// `TaskbarFrame`), or `left_group_right` when there are none. `None` when both are missing.
+pub(super) fn apps_right_of(
+    rects: &[Rect],
+    left_group_right: Option<i32>,
+    tray_left: Option<i32>,
+) -> Option<i32> {
     rects
         .iter()
-        .filter(|r| r.width() > 0)
+        .filter(|r| r.width() > 0 && tray_left.is_none_or(|tray| r.left < tray))
         .map(|r| r.right)
         .max()
         .or(left_group_right)
@@ -270,7 +275,12 @@ fn windows10_bands(taskbar: HWND) -> Option<(Rect, Rect, Vec<Rect>)> {
 }
 
 /// Right edge of the taskbar icons (see the module notes for each OS).
-pub(super) fn apps_right(taskbar: HWND, bar: Rect, windows_10: bool) -> Option<i32> {
+pub(super) fn apps_right(
+    taskbar: HWND,
+    bar: Rect,
+    windows_10: bool,
+    tray_left: Option<i32>,
+) -> Option<i32> {
     let mut rects = app_rects(taskbar, windows_10)?;
     let left_group_right = if windows_10 {
         let (rebar, task_band, bands) = windows10_bands(taskbar)?;
@@ -279,7 +289,7 @@ pub(super) fn apps_right(taskbar: HWND, bar: Rect, windows_10: bool) -> Option<i
     } else {
         None
     };
-    within(bar, apps_right_of(&rects, left_group_right)?)
+    within(bar, apps_right_of(&rects, left_group_right, tray_left)?)
 }
 
 #[cfg(test)]
@@ -298,18 +308,24 @@ mod tests {
     #[test]
     fn apps_right_is_max_right_of_buttons() {
         let rects = [r(851, 895), r(1115, 1159), r(895, 939)];
-        assert_eq!(apps_right_of(&rects, Some(800)), Some(1159));
-        assert_eq!(apps_right_of(&rects, None), Some(1159));
-        assert_eq!(apps_right_of(&[], Some(800)), Some(800));
-        assert_eq!(apps_right_of(&[], None), None);
+        assert_eq!(apps_right_of(&rects, Some(800), None), Some(1159));
+        assert_eq!(apps_right_of(&rects, None, None), Some(1159));
+        assert_eq!(apps_right_of(&[], Some(800), None), Some(800));
+        assert_eq!(apps_right_of(&[], None, None), None);
+    }
+
+    #[test]
+    fn tray_children_inside_taskbar_frame_are_ignored() {
+        let rects = [r(0, 55), r(1027, 1071), r(1599, 1631), r(1908, 1920)];
+        assert_eq!(apps_right_of(&rects, None, Some(1599)), Some(1071));
     }
 
     #[test]
     fn zero_width_rects_are_ignored() {
         let rects = [r(0, 0), r(851, 895), r(1500, 1500)];
-        assert_eq!(apps_right_of(&rects, None), Some(895));
-        assert_eq!(apps_right_of(&[r(0, 0)], Some(800)), Some(800));
-        assert_eq!(apps_right_of(&[r(0, 0)], None), None);
+        assert_eq!(apps_right_of(&rects, None, None), Some(895));
+        assert_eq!(apps_right_of(&[r(0, 0)], Some(800), None), Some(800));
+        assert_eq!(apps_right_of(&[r(0, 0)], None, None), None);
     }
 
     #[test]
