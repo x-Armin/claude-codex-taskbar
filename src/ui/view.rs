@@ -335,7 +335,15 @@ fn model_usage_lines(
             ModelKind::ThirdPartyFive => (Key::LabelThirdPartyFive, false),
             ModelKind::ThirdPartyWeek => (Key::LabelThirdPartyWeek, true),
         };
-        window_line(out, lang, t(lang, key), Some(window), weekly, now, remaining);
+        window_line(
+            out,
+            lang,
+            t(lang, key),
+            Some(window),
+            weekly,
+            now,
+            remaining,
+        );
     }
     if usage.extra_usage_enabled {
         let _ = write!(out, "\n  {}", t(lang, Key::ExtraUsageEnabled));
