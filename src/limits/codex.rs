@@ -1246,7 +1246,11 @@ mod tests {
         provider
             .fetch_with_tiers(t0 + 1, http_down, app_fails)
             .unwrap();
-        assert_eq!(calls.get(), 2, "reset_backoff retries app-server right away");
+        assert_eq!(
+            calls.get(),
+            2,
+            "reset_backoff retries app-server right away"
+        );
     }
 
     #[test]
