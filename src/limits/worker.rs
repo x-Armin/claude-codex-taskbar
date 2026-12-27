@@ -10,8 +10,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Fetches one provider at `now`: usage, whether it came from session logs, and its time.
-pub type Fetcher = Box<dyn Fn(i64) -> Result<(ProviderUsage, bool, i64), FetchError> + Send>;
+/// Fetches one provider at `now` (`manual` is true after an explicit refresh):
+/// usage, whether it came from session logs, and its time.
+pub type Fetcher = Box<dyn Fn(i64, bool) -> Result<(ProviderUsage, bool, i64), FetchError> + Send>;
 
 #[derive(Debug)]
 pub struct LimitResult {
@@ -31,6 +32,8 @@ pub struct Control {
     claude_login: AtomicU64,
     codex_login: AtomicU64,
     gemini_login: AtomicU64,
+    /// Bumped by `refresh_now` so providers can drop fallback back-off on explicit refreshes.
+    refresh_gen: AtomicU64,
     /// Bumped by every `wake`. Each provider thread remembers the last value it acted on,
     /// so one wake reaches every thread: a shared `bool` reset by the first thread to wake
     /// could be cleared before the other thread saw it (#89).
@@ -49,6 +52,7 @@ impl Control {
             claude_login: AtomicU64::new(0),
             codex_login: AtomicU64::new(0),
             gemini_login: AtomicU64::new(0),
+            refresh_gen: AtomicU64::new(0),
             wake_gen: Mutex::new(0),
             cv: Condvar::new(),
         })
@@ -82,6 +86,17 @@ impl Control {
         let mut wake_gen = self.wake_gen.lock().unwrap_or_else(|e| e.into_inner());
         *wake_gen = wake_gen.wrapping_add(1);
         self.cv.notify_all();
+    }
+
+    /// Explicit user refresh (or wake from sleep): wakes every provider thread and signals
+    /// providers to drop fallback back-off. Still respects active HTTP 429 rate-limit waits.
+    pub fn refresh_now(&self) {
+        self.refresh_gen.fetch_add(1, Ordering::Relaxed);
+        self.wake();
+    }
+
+    fn refresh_gen(&self) -> u64 {
+        self.refresh_gen.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {
@@ -171,6 +186,7 @@ pub fn spawn_with(
     // Taken before any thread starts, so every wake after this call is honored by every
     // thread, even one the OS has not scheduled yet (as with the single worker).
     let start_gen = control.current_gen();
+    let start_refresh = control.refresh_gen();
     let handles = fetchers
         .into_iter()
         .map(|(kind, fetch)| {
@@ -178,6 +194,7 @@ pub fn spawn_with(
             let post = post.clone();
             std::thread::spawn(move || {
                 let mut seen = start_gen;
+                let mut refresh = start_refresh;
                 let mut limit = RateLimit::default();
                 let mut login = control.login_gen(kind);
                 while !control.quitting() {
@@ -185,11 +202,14 @@ pub fn spawn_with(
                         login = control.login_gen(kind);
                         limit = RateLimit::default();
                     }
+                    let cur_refresh = control.refresh_gen();
+                    let manual = cur_refresh != refresh;
+                    refresh = cur_refresh;
                     let now = now_unix();
                     // While rate-limited, skip the provider entirely: the error already on
                     // screen says when the next try is (#87).
                     if control.is_enabled(kind) && limit.allows(now) {
-                        let mut result = fetch(now);
+                        let mut result = fetch(now, manual);
                         limit.record(&mut result, now, control.interval().into());
                         post(LimitResult { kind, result });
                     }
@@ -227,7 +247,7 @@ mod tests {
     use std::time::Duration;
 
     fn fake(pct: f32) -> Fetcher {
-        Box::new(move |now| {
+        Box::new(move |now, _| {
             Ok((
                 ProviderUsage {
                     five_hour: Some(crate::limits::WindowUsage {
@@ -272,7 +292,7 @@ mod tests {
         let control = Control::new(3600);
         control.set_enabled(Kind::Codex, false);
         control.set_enabled(Kind::Claude, true);
-        let failing: Fetcher = Box::new(|_| Err(FetchError::NoLogin));
+        let failing: Fetcher = Box::new(|_, _| Err(FetchError::NoLogin));
         let (tx, rx) = mpsc::channel();
         let handle = spawn_with(
             control.clone(),
@@ -289,18 +309,18 @@ mod tests {
     /// Counts its calls, then succeeds.
     fn counting(calls: Arc<AtomicUsize>) -> Fetcher {
         let ok = fake(1.0);
-        Box::new(move |now| {
+        Box::new(move |now, manual| {
             calls.fetch_add(1, Ordering::SeqCst);
-            ok(now)
+            ok(now, manual)
         })
     }
 
     /// Blocks until the test sends on (or drops) the other end of `gate`, then succeeds.
     fn gated(gate: mpsc::Receiver<()>) -> Fetcher {
         let ok = fake(5.0);
-        Box::new(move |now| {
+        Box::new(move |now, manual| {
             let _ = gate.recv();
-            ok(now)
+            ok(now, manual)
         })
     }
 
@@ -407,7 +427,7 @@ mod tests {
         control.set_enabled(Kind::Codex, true);
         let claude_calls = Arc::new(AtomicUsize::new(0));
         let calls = claude_calls.clone();
-        let limited: Fetcher = Box::new(move |_| {
+        let limited: Fetcher = Box::new(move |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Err(FetchError::RateLimited(None))
         });
@@ -464,6 +484,36 @@ mod tests {
     }
 
     #[test]
+    fn refresh_now_sets_manual_flag_once() {
+        let control = Control::new(3600);
+        control.set_enabled(Kind::Codex, true);
+        let flags = Arc::new(Mutex::new(Vec::new()));
+        let recorded = flags.clone();
+        let ok = fake(1.0);
+        let fetcher: Fetcher = Box::new(move |now, manual| {
+            recorded.lock().unwrap().push(manual);
+            ok(now, manual)
+        });
+        let (tx, rx) = mpsc::channel();
+        let handle = spawn_with(control.clone(), vec![(Kind::Codex, fetcher)], move |r| {
+            let _ = tx.send(r);
+        });
+        let next = || rx.recv_timeout(Duration::from_secs(2)).expect("result");
+
+        next();
+        control.wake();
+        next();
+        control.refresh_now();
+        next();
+        control.wake();
+        next();
+
+        control.stop();
+        handle.join().unwrap();
+        assert_eq!(*flags.lock().unwrap(), [false, false, true, false]);
+    }
+
+    #[test]
     fn stop_ends_every_provider_thread() {
         let control = Control::new(3600);
         control.set_enabled(Kind::Claude, true);
@@ -495,7 +545,7 @@ mod queue_tests {
         control.set_enabled(Kind::Claude, true);
         control.set_enabled(Kind::Codex, true);
         let ok = |pct: f32| -> Fetcher {
-            Box::new(move |now| {
+            Box::new(move |now, _| {
                 Ok((
                     ProviderUsage {
                         five_hour: Some(WindowUsage {

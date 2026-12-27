@@ -669,15 +669,20 @@ pub fn spawn_worker(hwnd: HWND, control: Arc<Control>) -> Receiver<LimitResult> 
     let fetchers: Vec<(Kind, Fetcher)> = vec![
         (
             Kind::Claude,
-            Box::new(move |now| claude.fetch().map(|u| (u, false, now))),
+            Box::new(move |now, _| claude.fetch().map(|u| (u, false, now))),
         ),
         (
             Kind::Codex,
-            Box::new(move |now| codex.fetch_with_fallback(now)),
+            Box::new(move |now, manual| {
+                if manual {
+                    codex.reset_backoff();
+                }
+                codex.fetch_with_fallback(now)
+            }),
         ),
         (
             Kind::Gemini,
-            Box::new(move |now| gemini.fetch().map(|u| (u, false, now))),
+            Box::new(move |now, _| gemini.fetch().map(|u| (u, false, now))),
         ),
     ];
     let target = hwnd.0 as isize;

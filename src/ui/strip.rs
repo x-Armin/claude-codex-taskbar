@@ -292,7 +292,7 @@ fn show_menu(hwnd: HWND) {
     match cmd {
         CMD_SETTINGS => super::settings::open(hwnd),
         CMD_REFRESH => {
-            with_app(|app| app.control.wake());
+            with_app(|app| app.control.refresh_now());
         }
         CMD_COPY => {
             if let Some(text) = with_app(|app| app.tooltip()) {
@@ -443,7 +443,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_POWERBROADCAST if wparam.0 == PBT_APMRESUMEAUTOMATIC as usize => {
             // After sleep the cached limits are old: fetch right away.
-            with_app(|app| app.control.wake());
+            with_app(|app| app.control.refresh_now());
             render(hwnd);
             LRESULT(1)
         }
@@ -453,7 +453,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_LBUTTONDBLCLK => {
             // Same as Refresh now; a single left click still does nothing.
-            with_app(|app| app.control.wake());
+            with_app(|app| app.control.refresh_now());
             LRESULT(0)
         }
         WM_NOTIFY => {

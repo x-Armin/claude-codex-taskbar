@@ -4,15 +4,17 @@
 //! store, and the binary loses ~375 KB. Every guarantee the ureq client had is kept and tested:
 //! HTTPS only, no redirects, certificate validation always on, a 10 s budget per request, the
 //! same status mapping, error text without headers, the same User-Agent and the same
-//! environment proxy rules (`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`, `NO_PROXY`).
+//! environment proxy rules (`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`, `NO_PROXY`), falling
+//! back to Windows' system proxy settings when no proxy environment variable is set.
 
 use super::FetchError;
 use std::time::{Duration, Instant};
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
-    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
-    WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
-    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_COOKIES,
+    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_PROXY_PASSWORD, WINHTTP_OPTION_PROXY_USERNAME,
     WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_OPTION_SECURE_PROTOCOLS,
@@ -275,11 +277,36 @@ fn push_capped(body: &mut Vec<u8>, chunk: &[u8], cap: usize) -> Result<(), Fetch
     Ok(())
 }
 
+/// How a request chooses its proxy.
+#[derive(Debug, PartialEq, Eq)]
+enum ProxyMode {
+    Direct,
+    System,
+    Named(Proxy),
+}
+
+/// Proxy mode for `host`: explicit `NO_PROXY`/`no_proxy` forces direct, an environment proxy
+/// wins over system settings (and unsupported schemes still fail closed), otherwise WinHTTP
+/// follows Windows' system proxy configuration.
+fn resolve_proxy(
+    host: &str,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<ProxyMode, FetchError> {
+    let no_proxy = var("NO_PROXY").or_else(|| var("no_proxy"));
+    if no_proxy.is_some_and(|list| bypasses(&list, host)) {
+        return Ok(ProxyMode::Direct);
+    }
+    match env_proxy(host, var)? {
+        Some(proxy) => Ok(ProxyMode::Named(proxy)),
+        None => Ok(ProxyMode::System),
+    }
+}
+
 /// How a request runs. Production uses [`Policy::production`]; tests relax only what they name.
 struct Policy {
     allow_plain: bool,
     timeout: Duration,
-    proxy: Option<Proxy>,
+    proxy: ProxyMode,
 }
 
 impl Policy {
@@ -287,7 +314,7 @@ impl Policy {
         Ok(Self {
             allow_plain: false,
             timeout: TIMEOUT,
-            proxy: env_proxy(host, |k| std::env::var(k).ok())?,
+            proxy: resolve_proxy(host, |k| std::env::var(k).ok())?,
         })
     }
 }
@@ -344,10 +371,9 @@ fn winhttp_error(code: u32) -> FetchError {
     }
 }
 
-/// CCT goes direct (or through an environment proxy) and ignores the Windows proxy setting,
-/// which the Codex CLI may follow. With one set, an unreachable host is not proof that there
-/// is no network, so it is reported as a plain `Network` error. `system_proxy` is only asked
-/// for an `Offline` error.
+/// When Windows' proxy setting is enabled, a connection failure may reflect the proxy rather
+/// than a lack of network (and the Codex CLI may use a different path), so it is reported as a
+/// plain `Network` error. `system_proxy` is only asked for an `Offline` error.
 fn unless_system_proxy<T>(
     result: Result<T, FetchError>,
     system_proxy: impl FnOnce() -> bool,
@@ -451,11 +477,12 @@ fn fetch(
     let net = |e: windows::core::Error| net_error(&e);
 
     let (access, proxy_name) = match &policy.proxy {
-        Some(p) => (
+        ProxyMode::Direct => (WINHTTP_ACCESS_TYPE_NO_PROXY, HSTRING::new()),
+        ProxyMode::System => (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, HSTRING::new()),
+        ProxyMode::Named(p) => (
             WINHTTP_ACCESS_TYPE_NAMED_PROXY,
             HSTRING::from(p.server.as_str()),
         ),
-        None => (WINHTTP_ACCESS_TYPE_NO_PROXY, HSTRING::new()),
     };
     let proxy_ptr = if proxy_name.is_empty() {
         PCWSTR::null()
@@ -530,7 +557,7 @@ fn fetch(
         WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
     )
     .map_err(net)?;
-    if let Some(p) = &policy.proxy {
+    if let ProxyMode::Named(p) = &policy.proxy {
         if let Some(user) = &p.user {
             set_wide(&request, WINHTTP_OPTION_PROXY_USERNAME, user).map_err(net)?;
         }
@@ -977,6 +1004,49 @@ Connection: close
     }
 
     #[test]
+    fn resolve_proxy_prefers_env_then_system_and_honors_no_proxy() {
+        let host = "chatgpt.com";
+        assert_eq!(resolve_proxy(host, vars(&[])), Ok(ProxyMode::System));
+        assert_eq!(
+            resolve_proxy(host, vars(&[("HTTPS_PROXY", "http://p:7890")])),
+            Ok(ProxyMode::Named(proxy("p:7890")))
+        );
+        assert_eq!(
+            resolve_proxy(host, vars(&[("HTTP_PROXY", "http://p:3128")])),
+            Ok(ProxyMode::Named(proxy("p:3128")))
+        );
+        assert_eq!(
+            resolve_proxy(host, vars(&[("ALL_PROXY", "http://p:1080")])),
+            Ok(ProxyMode::Named(proxy("p:1080")))
+        );
+        assert_eq!(
+            resolve_proxy(host, vars(&[("NO_PROXY", "chatgpt.com")])),
+            Ok(ProxyMode::Direct)
+        );
+        assert_eq!(
+            resolve_proxy(
+                host,
+                vars(&[("HTTPS_PROXY", "http://p:7890"), ("no_proxy", "*")])
+            ),
+            Ok(ProxyMode::Direct)
+        );
+        assert_eq!(
+            resolve_proxy(
+                host,
+                vars(&[
+                    ("ALL_PROXY", "socks5://s:1080"),
+                    ("NO_PROXY", "chatgpt.com"),
+                ])
+            ),
+            Ok(ProxyMode::Direct)
+        );
+        assert_eq!(
+            resolve_proxy(host, vars(&[("ALL_PROXY", "socks5://s:1080")])),
+            Err(FetchError::Network("unsupported proxy".into()))
+        );
+    }
+
+    #[test]
     fn headers_are_joined_and_injection_is_refused() {
         assert_eq!(
             header_block(&[("Authorization", "Bearer x"), ("anthropic-beta", "b")]),
@@ -1030,7 +1100,7 @@ Connection: close
         Policy {
             allow_plain: true,
             timeout,
-            proxy: None,
+            proxy: ProxyMode::Direct,
         }
     }
 
@@ -1190,7 +1260,7 @@ Connection: close
         let policy = Policy {
             allow_plain: false,
             timeout: Duration::from_secs(5),
-            proxy: Some(Proxy {
+            proxy: ProxyMode::Named(Proxy {
                 server,
                 user: Some("me".into()),
                 pass: Some("s3cret".into()),

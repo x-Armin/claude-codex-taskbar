@@ -21,7 +21,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-const APP_SERVER_TIMEOUT: Duration = Duration::from_secs(5);
+const APP_SERVER_TIMEOUT: Duration = Duration::from_secs(10);
 const APP_SERVER_REQUEST: &str = concat!(
     r#"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"claude-codex-taskbar","title":"CCT","version":""#,
     env!("CARGO_PKG_VERSION"),
@@ -363,6 +363,11 @@ impl CodexProvider {
         let text = std::fs::read_to_string(self.home.join("auth.json"))
             .map_err(|_| FetchError::NoLogin)?;
         parse_codex_auth(&text)
+    }
+
+    /// Clears the app-server back-off so a manual refresh tries it right away.
+    pub fn reset_backoff(&self) {
+        self.app_server_backoff.set(Backoff::default());
     }
 
     /// Falls back to `codex app-server` and then session logs only for transient failures,
@@ -1215,6 +1220,33 @@ mod tests {
             .fetch_with_tiers(t1 + 1 + 5 * 60, http_down, app_fails)
             .unwrap();
         assert_eq!(calls.get(), 3, "back to a 5 min wait, not 20");
+    }
+
+    #[test]
+    fn reset_backoff_allows_immediate_app_server_retry() {
+        let dir = sessions_dir("backoff-manual-reset", SESSION);
+        let provider = CodexProvider::new(dir.parent().unwrap().to_path_buf());
+        let calls = Cell::new(0);
+        let http_down = |_: i64| Err(FetchError::Network("http down".into()));
+        let app_fails = || {
+            calls.set(calls.get() + 1);
+            Err(FetchError::Network("app-server failed".into()))
+        };
+        let t0 = SESSION_NOW;
+
+        provider.fetch_with_tiers(t0, http_down, app_fails).unwrap();
+        assert_eq!(calls.get(), 1);
+
+        provider
+            .fetch_with_tiers(t0 + 1, http_down, app_fails)
+            .unwrap();
+        assert_eq!(calls.get(), 1, "still backing off before reset");
+
+        provider.reset_backoff();
+        provider
+            .fetch_with_tiers(t0 + 1, http_down, app_fails)
+            .unwrap();
+        assert_eq!(calls.get(), 2, "reset_backoff retries app-server right away");
     }
 
     #[test]
